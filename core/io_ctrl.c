@@ -44,6 +44,7 @@
 #include "lightgun.h"
 #include "mouse.h"
 #include "activator.h"
+#include "segavr.h"
 #include "xe_1ap.h"
 #include "teamplayer.h"
 #include "paddle.h"
@@ -280,6 +281,13 @@ void io_init(void)
       port[1].data_r = dummy_read;
       break;
     }
+  }
+
+  /* Sega VR replaces the device in port 2 */
+  if (segavr_enabled)
+  {
+    port[1].data_w = segavr_write;
+    port[1].data_r = segavr_read;
   }
 
   /* External Port (unconnected) */
