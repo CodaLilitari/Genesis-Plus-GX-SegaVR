@@ -1,0 +1,67 @@
+name: Sega VR core
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, such as segavr-v0.1.0. Empty only builds
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: git make zip mingw-w64-x86_64-gcc
+      - uses: actions/checkout@v4
+      - run: make -f Makefile.libretro platform=win CC=gcc -j4
+      - run: |
+          mkdir -p out && cp genesis_plus_gx_libretro.dll out/genesis_plus_gx_segavr_libretro.dll
+          ldd out/*.dll | grep -i mingw64 && exit 1 || true
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: out/, if-no-files-found: error }
+
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: make -f Makefile.libretro platform=unix -j4
+      - run: mkdir -p out && cp genesis_plus_gx_libretro.so out/genesis_plus_gx_segavr_libretro.so
+      - uses: actions/upload-artifact@v4
+        with: { name: linux, path: out/, if-no-files-found: error }
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: $ANDROID_NDK_LATEST_HOME/ndk-build -C libretro APP_ABI=arm64-v8a APP_PLATFORM=android-21 -j4
+      - run: mkdir -p out && cp libretro/libs/arm64-v8a/libretro.so out/genesis_plus_gx_segavr_libretro_android.so
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: out/, if-no-files-found: error }
+
+  release:
+    needs: [windows, linux, android]
+    if: inputs.version != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: built }
+      - run: |
+          for s in windows linux android; do
+            cp segavr/README.md segavr/genesis_plus_gx_segavr_libretro.info LICENSE.txt built/$s/
+            printf 'Built from commit %s of https://github.com/%s\n' "$GITHUB_SHA" "$GITHUB_REPOSITORY" > built/$s/SOURCE.txt
+            (cd built/$s && zip -q ../../genesis-plus-gx-segavr-$s.zip *)
+          done
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: gh release create "$VERSION" genesis-plus-gx-segavr-*.zip segavr/iron-hammer-sega-vr.ips --target "$GITHUB_SHA" --title "Sega VR core ${VERSION#segavr-}" --notes-file segavr/release-notes.md

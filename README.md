@@ -1,3 +1,7 @@
+**This version has support for the unreleased Sega VR headset, for Nuclear Rush and Iron Hammer. See [segavr/README.md](segavr/README.md).**
+
+----
+
 [![Build Status](https://travis-ci.org/libretro/Genesis-Plus-GX.svg?branch=master)](https://travis-ci.org/libretro/Genesis-Plus-GX)
 [![Build status](https://ci.appveyor.com/api/projects/status/d72k6bipi13o15v4/branch/master?svg=true)](https://ci.appveyor.com/project/bparker06/genesis-plus-gx/branch/master)
 

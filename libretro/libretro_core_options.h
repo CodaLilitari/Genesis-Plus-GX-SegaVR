@@ -793,6 +793,37 @@ struct retro_core_option_v2_definition option_defs_us[] = {
       "lightgun"
    },
    {
+      "genesis_plus_gx_segavr",
+      "Sega VR Headset (Restart Required)",
+      NULL,
+      "Connect the unreleased Sega VR headset to port 2. 'auto' does this for Nuclear Rush and Iron Hammer. Look around with the right stick, the mouse or L2/R2. R3 or the middle mouse button looks ahead again.",
+      NULL,
+      "input",
+      {
+         { "auto",     NULL },
+         { "enabled",  NULL },
+         { "disabled", NULL },
+         { NULL, NULL },
+      },
+      "auto"
+   },
+   {
+      "genesis_plus_gx_segavr_display",
+      "Sega VR Picture",
+      NULL,
+      "'anaglyph' needs red and cyan glasses. 'side by side' is for 3D displays and headsets. 'original' shows the pictures for both eyes in turn and flickers strongly.",
+      NULL,
+      "input",
+      {
+         { "left eye",     NULL },
+         { "anaglyph",     NULL },
+         { "side by side", NULL },
+         { "original",     "original (flickers strongly)" },
+         { NULL, NULL },
+      },
+      "left eye"
+   },
+   {
       "genesis_plus_gx_gun_cursor",
       "Show Light Gun Crosshair",
       NULL,

@@ -42,6 +42,7 @@
 #include "lightgun.h"
 #include "mouse.h"
 #include "activator.h"
+#include "segavr.h"
 #include "xe_1ap.h"
 #include "teamplayer.h"
 #include "paddle.h"
@@ -380,6 +381,9 @@ void input_reset(void)
 {
   /* Reset input devices */
   int i;
+
+  segavr_reset();
+
   for (i=0; i<MAX_DEVICES; i++)
   {
     switch (input.dev[i])

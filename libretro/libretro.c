@@ -78,6 +78,7 @@
 #include "libretro_core_options.h"
 
 #include "shared.h"
+#include "segavr.h"
 #include "md_ntsc.h"
 #include "sms_ntsc.h"
 #include "osd.h"
@@ -449,6 +450,135 @@ int load_archive(char *filename, unsigned char *buffer, int maxsize, char *exten
 }
 
 static void RAMCheatUpdate(void);
+
+/* Sega VR (unreleased headset) */
+#define SEGAVR_MAX_W 384
+#define SEGAVR_MAX_H 576
+enum { SEGAVR_DISPLAY_LEFT, SEGAVR_DISPLAY_ANAGLYPH, SEGAVR_DISPLAY_SBS, SEGAVR_DISPLAY_RAW };
+static int segavr_option  = 1; /* 0: off, 1: only for known games, 2: on */
+static int segavr_display = SEGAVR_DISPLAY_LEFT;
+static int segavr_game    = 0;
+static uint16_t segavr_image[2][SEGAVR_MAX_W * SEGAVR_MAX_H];
+static uint16_t segavr_out[2 * SEGAVR_MAX_W * SEGAVR_MAX_H];
+static float segavr_yaw   = 0.0f;
+static float segavr_pitch = 0.0f;
+static int segavr_buttons = 0;
+
+static void segavr_setup(void)
+{
+   segavr_enabled = 0;
+   segavr_yaw     = 0.0f;
+   segavr_pitch   = 0.0f;
+   memset(segavr_image, 0, sizeof(segavr_image));
+
+   if (!segavr_option || ((system_hw & SYSTEM_PBC) != SYSTEM_MD) || (system_hw == SYSTEM_MCD))
+      return;
+
+   segavr_game    = segavr_detect();
+   segavr_enabled = (segavr_option == 2) || (segavr_game != SEGAVR_GAME_NONE);
+
+   /* Iron Hammer only works with the patch, so keep the normal controllers without it */
+   if (segavr_enabled && (segavr_game == SEGAVR_GAME_MONO) && !segavr_patch_iron_hammer())
+      segavr_enabled = 0;
+
+   if (segavr_enabled && log_cb)
+      log_cb(RETRO_LOG_INFO, "Sega VR headset connected to port 2.\n");
+}
+
+static float segavr_axis(unsigned id)
+{
+   float v = input_state_cb(0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_RIGHT, id) / 32768.0f;
+   if (v > -0.15f && v < 0.15f)
+      return 0.0f;
+   return (v > 0.0f) ? (v - 0.15f) / 0.85f : (v + 0.15f) / 0.85f;
+}
+
+/* Moves the head: right stick, mouse, or L2/R2. R3 or the middle mouse button looks ahead again. */
+static void segavr_input(void)
+{
+   segavr_yaw   -= segavr_axis(RETRO_DEVICE_ID_ANALOG_X) * 4.0f;
+   segavr_pitch -= segavr_axis(RETRO_DEVICE_ID_ANALOG_Y) * 2.0f;
+   segavr_yaw   -= input_state_cb(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X) * 0.25f;
+   segavr_pitch -= input_state_cb(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_Y) * 0.15f;
+   if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2))
+      segavr_yaw += 3.0f;
+   if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2))
+      segavr_yaw -= 3.0f;
+   if (     input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3)
+         || input_state_cb(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_MIDDLE))
+      segavr_yaw = segavr_pitch = 0.0f;
+
+   while (segavr_yaw < 0.0f)
+      segavr_yaw += 360.0f;
+   while (segavr_yaw >= 360.0f)
+      segavr_yaw -= 360.0f;
+   if (segavr_pitch > 30.0f)
+      segavr_pitch = 30.0f;
+   if (segavr_pitch < -30.0f)
+      segavr_pitch = -30.0f;
+   segavr_set_angles((int)segavr_yaw, (int)segavr_pitch);
+
+   segavr_buttons = 0;
+   if (input_state_cb(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_LEFT))
+      segavr_buttons |= INPUT_A;
+   if (input_state_cb(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_RIGHT))
+      segavr_buttons |= INPUT_B;
+}
+
+static uint16_t segavr_grey(uint16_t c)
+{
+   /* brightness from 0 to 63 */
+   unsigned r = (c >> 11) * 2, g = (c >> 5) & 63, b = (c & 31) * 2;
+   return (uint16_t)((r * 77 + g * 150 + b * 29) >> 8);
+}
+
+/* Shows the frame for the selected display. The game draws the pictures for the two eyes in turn. */
+static void segavr_video(const uint16_t *src, int w, int h, int eye, bool both)
+{
+   int x, y, pitch = SEGAVR_MAX_W * 2;
+
+   if ((w > SEGAVR_MAX_W) || (h > SEGAVR_MAX_H))
+   {
+      video_cb(src, w, h, 720 * 2);
+      return;
+   }
+
+   for (y = 0; y < h; y++)
+   {
+      const uint16_t *line = src + y * 720;
+      if (both || (eye == 0))
+         memcpy(&segavr_image[0][y * SEGAVR_MAX_W], line, w * 2);
+      if (both || (eye == 1))
+         memcpy(&segavr_image[1][y * SEGAVR_MAX_W], line, w * 2);
+   }
+
+   switch (segavr_display)
+   {
+      case SEGAVR_DISPLAY_ANAGLYPH:
+         for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++)
+            {
+               uint16_t l = segavr_grey(segavr_image[0][y * SEGAVR_MAX_W + x]);
+               uint16_t r = segavr_grey(segavr_image[1][y * SEGAVR_MAX_W + x]);
+               segavr_out[y * pitch + x] = ((l >> 1) << 11) | (r << 5) | (r >> 1);
+            }
+         video_cb(segavr_out, w, h, pitch * 2);
+         break;
+
+      case SEGAVR_DISPLAY_SBS:
+         for (y = 0; y < h; y++)
+         {
+            memcpy(&segavr_out[y * pitch],     &segavr_image[0][y * SEGAVR_MAX_W], w * 2);
+            memcpy(&segavr_out[y * pitch + w], &segavr_image[1][y * SEGAVR_MAX_W], w * 2);
+         }
+         video_cb(segavr_out, w * 2, h, pitch * 2);
+         break;
+
+      default:
+         video_cb(segavr_image[0], w, h, SEGAVR_MAX_W * 2);
+         break;
+   }
+}
 
 static void osd_input_update_internal_bitmasks(void)
 {
@@ -925,6 +1055,9 @@ void osd_input_update(void)
      osd_input_update_internal_bitmasks();
   else
      osd_input_update_internal();
+
+  if (segavr_enabled)
+     input.pad[0] |= segavr_buttons;
 }
 
 static void draw_cursor(int16_t x, int16_t y, uint16_t color)
@@ -1362,6 +1495,7 @@ static void update_overclock(void)
 
 static void check_variables(bool first_run)
 {
+  bool segavr_update = false;
   unsigned orig_value;
   struct retro_system_av_info info;
 #ifdef USE_PER_SOUND_CHANNELS_CONFIG
@@ -2104,6 +2238,33 @@ static void check_variables(bool first_run)
       update_viewports = true;
   }
 
+  var.key = "genesis_plus_gx_segavr";
+  var.value = NULL;
+  environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var);
+  {
+    if (!var.value || !strcmp(var.value, "auto"))
+      segavr_option = 1;
+    else
+      segavr_option = !strcmp(var.value, "enabled") ? 2 : 0;
+  }
+
+  var.key = "genesis_plus_gx_segavr_display";
+  var.value = NULL;
+  environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var);
+  {
+    orig_value = segavr_display;
+    if (!var.value || !strcmp(var.value, "left eye"))
+      segavr_display = SEGAVR_DISPLAY_LEFT;
+    else if (!strcmp(var.value, "anaglyph"))
+      segavr_display = SEGAVR_DISPLAY_ANAGLYPH;
+    else if (!strcmp(var.value, "side by side"))
+      segavr_display = SEGAVR_DISPLAY_SBS;
+    else
+      segavr_display = SEGAVR_DISPLAY_RAW;
+    if ((int)orig_value != segavr_display)
+      segavr_update = true;
+  }
+
   var.key = "genesis_plus_gx_gun_cursor";
   environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var);
   {
@@ -2278,6 +2439,9 @@ static void check_variables(bool first_run)
 
   if (update_viewports)
     bitmap.viewport.changed = 11;
+
+  if (segavr_update && segavr_enabled && !first_run)
+    update_geometry();
 
   /* Reinitialise frameskipping, if required */
   if ((update_frameskip || reinit) && !first_run)
@@ -3116,7 +3280,7 @@ void retro_set_input_state(retro_input_state_t cb) { input_state_cb = cb; }
 
 void retro_get_system_info(struct retro_system_info *info)
 {
-   info->library_name = "Genesis Plus GX";
+   info->library_name = "Genesis Plus GX (Sega VR)";
 #ifndef GIT_VERSION
 #define GIT_VERSION ""
 #endif
@@ -3159,6 +3323,18 @@ void retro_get_system_av_info(struct retro_system_av_info *info)
    }
 
    info->geometry.aspect_ratio  = vaspect_ratio;
+
+   if (segavr_enabled)
+   {
+      /* room for two pictures */
+      info->geometry.max_width *= 2;
+      if (segavr_display == SEGAVR_DISPLAY_SBS)
+      {
+         info->geometry.base_width   *= 2;
+         info->geometry.aspect_ratio *= 2.0f;
+      }
+   }
+
    info->timing.fps             = (double)(system_clock) / (double)lines_per_frame / (double)MCYCLES_PER_LINE;
    info->timing.sample_rate     = SOUND_FREQUENCY;
 
@@ -3654,6 +3830,8 @@ bool retro_load_game(const struct retro_game_info *info)
       }
    }
 
+   segavr_setup();
+
    audio_init(SOUND_FREQUENCY, 0);
    system_init();
    system_reset();
@@ -3868,6 +4046,9 @@ void retro_run(void)
    int do_skip = 0;
    bool updated = false;
    int soundbuffer_size = 0;
+   int segavr_frame_eye = 0;
+   static unsigned segavr_last_count = 0;
+   static int segavr_idle = 8;
 
    is_running = true;
 
@@ -3944,6 +4125,12 @@ void retro_run(void)
     update_audio_latency = false;
   }
 
+   if (segavr_enabled)
+   {
+      segavr_frame_eye = segavr_eye();
+      segavr_input();
+   }
+
    if (system_hw == SYSTEM_MCD)
    {
       system_frame_scd(do_skip);
@@ -4000,7 +4187,24 @@ void retro_run(void)
    if (led_state_cb)
       retro_led_interface();
 
-   if (!do_skip)
+   if (segavr_enabled && !config.ntsc && (segavr_display != SEGAVR_DISPLAY_RAW))
+   {
+      /* without new readings (menus), the picture is for both eyes */
+      if (segavr_readings() != segavr_last_count)
+      {
+         segavr_last_count = segavr_readings();
+         segavr_idle = 0;
+      }
+      else if (segavr_idle < 8)
+         segavr_idle++;
+
+      if (!do_skip)
+         segavr_video((const uint16_t *)(bitmap.data + bmdoffset), vwidth - vwoffset, vheight, segavr_frame_eye,
+               (segavr_game == SEGAVR_GAME_MONO) || (segavr_idle >= 8));
+      else
+         video_cb(NULL, (vwidth - vwoffset) * ((segavr_display == SEGAVR_DISPLAY_SBS) ? 2 : 1), vheight, 720 * 2);
+   }
+   else if (!do_skip)
       video_cb(bitmap.data + bmdoffset, vwidth - vwoffset, vheight, 720 * 2);
    else
       video_cb(NULL, vwidth - vwoffset, vheight, 720 * 2);
